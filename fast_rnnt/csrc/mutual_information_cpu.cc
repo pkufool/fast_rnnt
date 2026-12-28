@@ -126,7 +126,7 @@ template <typename scalar_t> void Backward(const Recursion &a) {
             total = p_a[b][s][t];
         if (total - total != 0)
           total = 0;
-        scalar_t term1_deriv = exp(term1 - total),
+        scalar_t term1_deriv = std::exp(term1 - total),
                  term2_deriv = 1.0 - term1_deriv, grad = p_grad_a[b][s][t];
         scalar_t term1_grad, term2_grad;
         if (term1_deriv - term1_deriv == 0.0) {

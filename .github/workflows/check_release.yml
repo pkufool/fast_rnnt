@@ -1,4 +1,4 @@
-name: Verify published Linux wheel
+name: Verify corrected Linux calculations
 on:
   push:
     branches: [test-portable-native-wheel]
@@ -22,15 +22,12 @@ jobs:
           path: reference
           run-id: '52251154403'
           github-token: ${{ github.token }}
-      - name: Exercise the published prerelease against the original binaries
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Exercise the candidate against the original binaries
         run: |
-          gh release download portable-v1.4.0rc1 -D published
-          (cd published && sha256sum -c SHA256SUMS)
+          FT_CMAKE_ARGS="-DFT_WITH_CUDA=OFF" python -m pip install --no-deps .
           python -m pip install --no-cache-dir 'numpy<2'
           python -m pip install --no-cache-dir torch==2.4.1 --index-url https://download.pytorch.org/whl/cu118
-          python -m pip install --no-index --no-deps published/*.whl
+          echo "::notice::Original math $(nm -D reference/_fast_rnnt.so | grep -E ' U (log1p|exp)f?@' | xargs)"
           script=.github/scripts/compare_reference.py
           PYTHONPATH="$PWD/reference" python "$script" --device cpu --record expected.npz 2>err || {
             echo "::error::Reference failed $(tail -5 err | tr '\n' ' ')"

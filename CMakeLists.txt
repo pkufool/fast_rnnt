@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.26)
 project(fast_rnnt LANGUAGES CXX)
-set(FT_VERSION "1.4.0rc1")
+set(FT_VERSION "1.4.0rc2")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "Please configure in a separate build directory")

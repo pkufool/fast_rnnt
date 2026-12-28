@@ -60,7 +60,9 @@ FT_CUDA_HOSTDEV inline float LogAdd(float x, float y) {
   if (diff - diff != 0)
     return x; // x and y are probably -inf.  Return the larger one.
   else
-    return x + log1p(exp(diff));
+    // <cmath> alone does not guarantee float overloads in the global
+    // namespace. Match the original CUDA and Torch headers on every host.
+    return x + log1pf(expf(diff));
 }
 
 // All storage belongs to Python tensors. The CUDA driver copies this
