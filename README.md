@@ -15,16 +15,29 @@ The picture below display the gradients (obtained by `rnnt_loss_simple` with `re
 
 ## Installation
 
-Install a PyTorch build appropriate for your machine, then install a matching
-platform wheel with `python -m pip install path/to/fast_rnnt.whl`.
-To check the installation, run
+For the portable Linux x86-64 prerelease, install the PyTorch build you want
+to use, then install the same wheel for either CPU or NVIDIA GPU execution.
+This wheel requires glibc 2.27 or later and GIL-enabled CPython 3.9 or later.
 
 ```sh
+python -m pip install fast_rnnt==1.4.0rc2
 python -c "import fast_rnnt as f; print(f.__version__, f.with_cuda())"
 ```
 
 `with_cuda()` reports whether the wheel contains NVIDIA kernels.
 Use `torch.cuda.is_available()` to check whether PyTorch can use the GPU.
+
+For an offline CUDA test, download the wheel, `SHA256SUMS` and
+`compatibility_test.py` from the
+[GitHub prerelease](https://github.com/pkufool/fast_rnnt/releases/tag/portable-v1.4.0rc2).
+Copy them into one directory on the test machine. In an environment with
+CUDA-enabled PyTorch installed, run the following from that directory.
+
+```sh
+sha256sum -c SHA256SUMS
+python -m pip install --no-index --no-deps ./fast_rnnt-1.4.0rc2-*.whl
+python compatibility_test.py --require-cuda -v
+```
 
 ### Wheel compatibility
 
