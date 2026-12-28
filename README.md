@@ -15,67 +15,77 @@ The picture below display the gradients (obtained by `rnnt_loss_simple` with `re
 
 ## Installation
 
-You can install it via `pip`:
+Install a PyTorch build appropriate for your machine, then install a matching
+platform wheel with `python -m pip install path/to/fast_rnnt.whl`.
+To check the installation, run
 
-```
-pip install fast_rnnt
-```
-
-You can also install from source:
-
-```
-git clone https://github.com/danpovey/fast_rnnt.git
-cd fast_rnnt
-python setup.py install
+```sh
+python -c "import fast_rnnt as f; print(f.__version__, f.with_cuda())"
 ```
 
-To check that `fast_rnnt` was installed successfully, please run
+`with_cuda()` reports whether the wheel contains NVIDIA kernels.
+Use `torch.cuda.is_available()` to check whether PyTorch can use the GPU.
 
-```
-python3 -c "import fast_rnnt; print(fast_rnnt.__version__)"
-```
+### Wheel compatibility
 
-which should print the version of the installed `fast_rnnt`, e.g., `1.0`.
+- The extension uses CPython's stable ABI (`cp39-abi3`). One wheel covers
+  conventional GIL-enabled CPython 3.9 and later on the same OS, CPU
+  architecture and compatible system libraries. Each Python version also
+  needs a supported PyTorch installation.
+- PyTorch remains a Python runtime dependency. Tensor allocation, autograd
+  and CUDA stream selection use its Python API. The native extension does
+  not link to LibTorch or use PyTorch headers. The compatibility tests cover
+  PyTorch 2.0.1 and newer releases, with float32 and float64 inputs.
+- A CUDA-enabled wheel also runs CPU operations without an NVIDIA driver.
+  On the first CUDA operation it loads the [NVIDIA driver](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MODULE.html)
+  and launches the embedded kernels on PyTorch's current stream. The wheel
+  has no direct CUDA runtime library dependency. PyTorch still needs its
+  own compatible runtime, and the driver must support both PyTorch and the
+  packaged GPU code. No local CUDA compiler is needed to use the wheel.
+- GPU coverage depends on the compiler used to build the wheel. The build
+  includes native code for supported architectures from compute capability
+  5.0 onward, and generic PTX for newer devices. CUDA 13 starts at 7.5.
+  Building with an older toolkit can broaden driver and hardware coverage.
+  PTX JIT compilation requires a driver that understands the emitted PTX.
 
+### Building from source
 
-### How to display installation log ?
+Use a C++17 compiler and Python development headers. The isolated build
+installs CMake and setuptools. It does not install or import PyTorch.
 
-Use
-
-```
-pip install --verbose fast_rnnt
-```
-
-### How to reduce installation time ?
-
-Use
-
-```
-export FT_MAKE_ARGS="-j"
-pip install --verbose fast_rnnt
-```
-
-It will pass `-j` to `make`.
-
-### Which version of PyTorch is supported ?
-
-It has been tested on PyTorch >= 1.5.0.
-
-Note: The cuda version of the Pytorch should be the same as the cuda version in your environment,
-or it will cause a compilation error.
-
-
-### How to install a CPU version of `fast_rnnt` ?
-
-Use
-
-```
-export FT_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release -DFT_WITH_CUDA=OFF"
-export FT_MAKE_ARGS="-j"
-pip install --verbose fast_rnnt
+```sh
+python -m pip wheel --no-deps . -w dist
 ```
 
-It will pass `-DCMAKE_BUILD_TYPE=Release -DFT_WITH_CUDA=OFF` to `cmake`.
+By default CUDA is enabled when `nvcc` is available outside macOS. To
+choose a build explicitly, run one of the following commands in a clean
+build directory. CUDA builds require the toolkit headers and `nvcc`,
+but no GPU. Set `CUDA_HOME` or `CUDACXX` to select the toolkit.
+
+```sh
+FT_CMAKE_ARGS="-DFT_WITH_CUDA=OFF" python -m pip wheel --no-deps . -w dist
+FT_CMAKE_ARGS="-DFT_WITH_CUDA=ON" python -m pip wheel --no-deps . -w dist
+```
+
+To limit CUDA compilation, add an option such as
+`-DFT_COMPUTE_ARCHS=75;80;86` inside the quoted `FT_CMAKE_ARGS` value.
+List architectures in ascending order. The last one supplies the PTX target.
+
+### Checking numerical compatibility
+
+Run the tests in an environment with the built wheel and PyTorch installed.
+
+```sh
+python -m unittest discover -s fast_rnnt/python/tests -p '*_test.py' -v
+```
+
+The tests compare per-example losses and logits gradients with a separate
+PyTorch recursion. With a CUDA device, they also check multi-tile forward and
+backward passes on a non-default stream. The GitHub Actions workflows build
+each wheel once and install it into separate environments. Standard hosted
+runners test CPU execution even with CUDA-enabled PyTorch. To require GPU
+execution, configure the repository variable `FAST_RNNT_GPU_RUNNER` with a
+trusted Linux x86-64 GPU runner label. Pull requests always use hosted runners.
 
 ### Where to get help if I have problems with the installation ?
 

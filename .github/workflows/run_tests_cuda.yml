@@ -21,8 +21,8 @@ jobs:
       matrix:
         toolkit: ['11.8', '12.6', '13.2']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Install the device compiler and headers
@@ -49,7 +49,7 @@ jobs:
           lib=$(python -c 'import _fast_rnnt_native as n; print(n.__file__)')
           readelf -d "$lib" | tee deps.txt
           if grep -E 'NEEDED.*(libtorch|libc10|libcuda|libpython)' deps.txt; then exit 1; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: cuda-${{ matrix.toolkit }}
           path: dist/*.whl
@@ -74,11 +74,11 @@ jobs:
             index: cu132
             cuda: '13.2'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: cuda-11.8
           path: dist

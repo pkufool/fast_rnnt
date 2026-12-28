@@ -98,6 +98,25 @@ class TestCompatibility(unittest.TestCase):
                     grad[1], torch.full_like(grad[1], -0.5)
                 )
 
+    def test_low_level_noncontiguous_workspace(self):
+        # Exercise both historical entry points independently of autograd.
+        for device in devices():
+            px = torch.zeros(2, 1, 2, device=device)
+            py = torch.zeros(2, 2, 1, device=device)
+            p = torch.empty(2, 2, 4, device=device)[:, :, ::2]
+            ans = _fast_rnnt.mutual_information_forward(
+                px=px, py=py, boundary=None, p=p
+            )
+            torch.testing.assert_close(ans, torch.full_like(ans, 2).log())
+            torch.testing.assert_close(p[:, 1, 1], ans)
+            weights = px.new_tensor([2, 0, -1, 0])[::2]
+            dx, dy = _fast_rnnt.mutual_information_backward(
+                px=px, py=py, boundary=None, p=p, ans_grad=weights
+            )
+            for grad in (dx, dy):
+                expected = px.new_tensor([1.0, -0.5]).view(2, 1, 1)
+                torch.testing.assert_close(grad, expected.expand_as(grad))
+
     def test_low_level_validation(self):
         x = torch.zeros(1, 1, 2)
         y = torch.zeros(1, 2, 1)

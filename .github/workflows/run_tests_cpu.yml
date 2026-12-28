@@ -18,11 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-2022]
+        os: [ubuntu-22.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Build from sdist without PyTorch
@@ -33,66 +33,24 @@ jobs:
           python -m pip install build abi3audit
           python -m build
           abi3audit --strict --verbose dist/*-cp39-abi3-*.whl
-      - uses: actions/upload-artifact@v4
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Linux'
         with:
-          name: cpu-${{ matrix.os }}
-          path: dist/*.whl
-          retention-days: 3
+          python-version: '3.9'
+      - name: Test Python 3.9 and PyTorch 2.0.1
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/test_cpu_wheel.sh 2.0.1
 
-  test:
-    needs: wheel
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            python: '3.9'
-            torch: '2.0.1'
-          - os: ubuntu-22.04
-            python: '3.10'
-            torch: '2.4.1'
-          - os: ubuntu-22.04
-            python: '3.12'
-            torch: latest
-          - os: macos-latest
-            python: '3.10'
-            torch: '2.4.1'
-          - os: macos-latest
-            python: '3.12'
-            torch: latest
-          - os: windows-2022
-            python: '3.10'
-            torch: '2.4.1'
-          - os: windows-2022
-            python: '3.12'
-            torch: latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: cpu-${{ matrix.os }}
-          path: dist
-      - name: Test the installed wheel
+          python-version: '3.10'
+      - name: Test Python 3.10 and PyTorch 2.4.1
         shell: bash
-        env:
-          TORCH: ${{ matrix.torch }}
-        run: |
-          if [[ "$TORCH" == latest ]]; then
-            python -m pip install numpy
-            package=torch
-          else
-            python -m pip install 'numpy<2'
-            package="torch==$TORCH"
-          fi
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            python -m pip install "$package"
-          else
-            python -m pip install "$package" --index-url https://download.pytorch.org/whl/cpu
-          fi
-          python -m pip install --no-deps dist/*.whl
-          python -c 'import fast_rnnt, torch; print(torch.__version__); assert not fast_rnnt.with_cuda()'
-          python -m unittest discover -s fast_rnnt/python/tests -p '*_test.py' -v
+        run: bash .github/scripts/test_cpu_wheel.sh 2.4.1
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Test Python 3.14 and latest PyTorch
+        shell: bash
+        run: bash .github/scripts/test_cpu_wheel.sh latest
