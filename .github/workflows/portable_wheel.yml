@@ -102,6 +102,9 @@ jobs:
           installation. To run CUDA operations you also need CUDA-enabled PyTorch
           and a supported NVIDIA GPU and driver. No local CUDA toolkit is needed.
 
+          This build supersedes 1.4.0rc1. It restores the original float32
+          math on Linux for the CPU forward and backward recursions.
+
           The wheel passed the CPU suite and ABI checks. GPU execution is pending
           hardware verification. Download the wheel, compatibility_test.py and
           SHA256SUMS to the same directory, then run these commands in a test
