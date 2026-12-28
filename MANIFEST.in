@@ -1,7 +1,3 @@
-include requirements.txt
-include README.md
-include LICENSE*
-include CMakeLists.txt
-recursive-include fast_rnnt *.*
-recursive-include cmake *.*
-global-exclude *.pyc
+include requirements.txt README.md LICENSE CMakeLists.txt
+include cmake/cuda.cmake cmake/embed_cuda.py
+recursive-include fast_rnnt *.cc *.h *.cu *.py CMakeLists.txt

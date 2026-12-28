@@ -7,4 +7,4 @@ deploy*
 Testing*
 dist/*
 *egg-info*/*
-
+*.egg-info/

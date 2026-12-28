@@ -18,8 +18,7 @@
  * limitations under the License.
  */
 
-#include <c10/cuda/CUDAStream.h> // for getCurrentCUDAStream()
-#include <cooperative_groups.h>
+#include <cuda_runtime.h>
 
 #include "fast_rnnt/csrc/mutual_information.h"
 
@@ -86,22 +85,13 @@ namespace fast_rnnt {
 */
 template <typename scalar_t,
           int BLOCK_SIZE> // e.g. BLOCK_SIZE == 16 or 32.
-__global__ void mutual_information_kernel(
-    // B, S, T + 1, i.e. batch, x_seq_length, y_seq_length + 1
-    torch::PackedTensorAccessor32<scalar_t, 3> px,
-    torch::PackedTensorAccessor32<scalar_t, 3> py, // B, S + 1, T.
-    // B, S + 1, T + 1.  This is an output.
-    torch::PackedTensorAccessor32<scalar_t, 3> p,
-    // B, 4;  or 0, 0 if boundaries are the defaults (0, 0, S, T)
-    torch::PackedTensorAccessor32<int64_t, 2> boundary,
-    torch::PackedTensorAccessor32<scalar_t, 1> ans, // [B]
-    int iter) { // This kernel is sequentially called with 'iter' = 0, 1, 2 and
-                // so on, up to num_iters - 1 where num_iters = num_s_blocks +
-                // num_t_blocks - 1 num_s_blocks = S / BLOCK_SIZE + 1
-                // num_t_blocks = T / BLOCK_SIZE + 1
-                // so that each group depends on the previous group...
-  const int B = px.size(0), S = px.size(1), T = py.size(2);
-  const bool modified = (px.size(2) == T);
+__device__ __forceinline__ void mutual_information_kernel(const Recursion &a, int iter) {
+  const int B = a.B, S = a.S, T = a.T;
+  Array3<const scalar_t> px{static_cast<const scalar_t *>(a.px), S, a.T1},
+      py{static_cast<const scalar_t *>(a.py), S + 1, T};
+  Array3<scalar_t> p{static_cast<scalar_t *>(a.p), S + 1, T + 1};
+  auto ans = static_cast<scalar_t *>(a.ans);
+  const bool modified = (a.T1 == T);
   const int t_offset = (modified ? -1 : 0); // see CPU code to understand.
 
   // num_s_blocks and num_t_blocks are the number of blocks we need to cover the
@@ -169,8 +159,8 @@ __global__ void mutual_information_kernel(
 
     __syncthreads();
 
-    if (threadIdx.x < 4)
-      boundary_buf[threadIdx.x] = boundary[b][threadIdx.x];
+    if (a.boundary && threadIdx.x < 4)
+      boundary_buf[threadIdx.x] = a.boundary[4LL * b + threadIdx.x];
 
     __syncthreads();
 
@@ -230,7 +220,8 @@ __global__ void mutual_information_kernel(
       if (s >= s_begin && s <= s_end && t >= t_begin && t <= t_end)
         this_p = p[b][s][t];
       p_buf[s_in_p_buf][t_in_p_buf] = this_p;
-    } else if (static_cast<unsigned int>(static_cast<int>(threadIdx.x) - 64) <=
+    } else if (threadIdx.x != 64 &&
+               static_cast<unsigned int>(static_cast<int>(threadIdx.x) - 64) <=
                static_cast<unsigned int>(BLOCK_SIZE)) {
       // Another warp handles the other leg.  Checking as unsigned
       // tests that threadIdx.x - 64 is both >= 0 and <= BLOCK_SIZE
@@ -399,32 +390,16 @@ template <typename Real> __forceinline__ __device__ Real safe_exp(Real x) {
   left.  So there are offsets of 1.
  */
 template <typename scalar_t, int BLOCK_SIZE>
-__global__ void mutual_information_backward_kernel(
-    torch::PackedTensorAccessor32<scalar_t, 3>
-        px, // B, S, T + 1 if !modified; B, S, T if modified.
-    torch::PackedTensorAccessor32<scalar_t, 3> py, // B, S + 1, T.
-    // B, S + 1, T + 1.  Produced in forward pass.
-    torch::PackedTensorAccessor32<scalar_t, 3> p,
-    // [B].  This is an input.
-    torch::PackedTensorAccessor32<scalar_t, 1> ans_grad,
-    torch::PackedTensorAccessor32<scalar_t, 3>
-        p_grad, // B, S + 1, T + 1 if !modified; B, S, T if modified.
-    torch::PackedTensorAccessor32<scalar_t, 3> px_grad, // B, S, T + 1.
-    torch::PackedTensorAccessor32<scalar_t, 3> py_grad, // B, S + 1, T.
-    // B, 4;  or 0, 0 if boundaries are the defaults (0, 0, S, T)
-    torch::PackedTensorAccessor32<int64_t, 2> boundary,
-    int iter, // This kernel is sequentially called with 'iter' = num_iters
-              // - 1, num_iters - 2, .. 0, where num_iters can be taken to
-              // be any sufficiently large number but will actually be:
-              // num_s_blocks + num_t_blocks - 1 where num_s_blocks = S /
-              // BLOCK_SIZE + 1 and num_t_blocks = T / BLOCK_SIZE + 1
-    bool overwrite_ans_grad) { // If overwrite_ans_grad == true, this function
-                               // will overwrite ans_grad with a value which,
-                               // if everything is working correctly, should be
-                               // identical or very close to the value of
-                               // ans_grad that was passed in.
-  const int B = px.size(0), S = px.size(1), T = py.size(2);
-  const bool modified = (px.size(2) == T);
+__device__ __forceinline__ void mutual_information_backward_kernel(const Recursion &a, int iter) {
+  const int B = a.B, S = a.S, T = a.T;
+  Array3<const scalar_t> px{static_cast<const scalar_t *>(a.px), S, a.T1},
+      py{static_cast<const scalar_t *>(a.py), S + 1, T};
+  Array3<scalar_t> p{static_cast<scalar_t *>(a.p), S + 1, T + 1};
+  Array3<scalar_t> p_grad{static_cast<scalar_t *>(a.p_grad), S + 1, T + 1},
+      px_grad{static_cast<scalar_t *>(a.px_grad), S, a.T1},
+      py_grad{static_cast<scalar_t *>(a.py_grad), S + 1, T};
+  auto ans_grad = static_cast<scalar_t *>(a.ans);
+  const bool modified = (a.T1 == T);
   const int neg_t_offset = (modified ? 1 : 0);
 
   // For statements that are the same as the forward pass, we are omitting some
@@ -487,8 +462,9 @@ __global__ void mutual_information_backward_kernel(
     int s_block_begin = block * BLOCK_SIZE,
         t_block_begin = (iter - block) * BLOCK_SIZE;
 
-    if (threadIdx.x < 4)
-      boundary_buf[threadIdx.x] = boundary[b][threadIdx.x];
+    __syncthreads();
+    if (a.boundary && threadIdx.x < 4)
+      boundary_buf[threadIdx.x] = a.boundary[4LL * b + threadIdx.x];
     __syncthreads();
 
     int s_begin = boundary_buf[0], t_begin = boundary_buf[1],
@@ -517,7 +493,7 @@ __global__ void mutual_information_backward_kernel(
       // cause correct behavior in edge cases (for the top and right blocks).
       // The issue is that p and p_grad are of larger size than px and py.
       scalar_t this_px = -INFINITY;
-      if (s < s_end && t <= t_end)
+      if (s < s_end && t <= t_end - neg_t_offset)
         this_px = px[b][s][t];
       px_buf[s_in_block][t_in_block] = this_px;
       scalar_t this_py = -INFINITY;
@@ -610,7 +586,8 @@ __global__ void mutual_information_backward_kernel(
       // Normally this element of p_buf would be set by the first iteration of
       // the loop below, so if it's set this way we have to decrement first_iter
       // to prevent it from being overwritten.
-      p_buf[block_S - 1][block_T - 1] = ans_grad[b];
+      if (threadIdx.x == 0)
+        p_buf[block_S - 1][block_T - 1] = ans_grad[b];
       --first_iter;
     }
 
@@ -665,142 +642,23 @@ __global__ void mutual_information_backward_kernel(
     }
 
     if (threadIdx.x == 0 && s_block_begin == s_begin &&
-        t_block_begin == t_begin && overwrite_ans_grad)
+        t_block_begin == t_begin)
       ans_grad[b] = p_buf[0][0];
   }
 }
 
-// forward of mutual_information.  See """... """ comment of
-// `mutual_information` in mutual_information.py for documentation of the
-// behavior of this function.
-torch::Tensor MutualInformationCuda(torch::Tensor px, torch::Tensor py,
-                                    torch::optional<torch::Tensor> opt_boundary,
-                                    torch::Tensor p) {
-  TORCH_CHECK(px.dim() == 3, "px must be 3-dimensional");
-  TORCH_CHECK(py.dim() == 3, "py must be 3-dimensional.");
-  TORCH_CHECK(p.dim() == 3, "p must be 3-dimensional.");
-  TORCH_CHECK(px.device().is_cuda() && py.device().is_cuda() &&
-                  p.device().is_cuda(),
-              "inputs must be CUDA tensors");
-
-  auto scalar_t = px.scalar_type();
-  auto opts = torch::TensorOptions().dtype(scalar_t).device(px.device());
-
-  const int B = px.size(0), S = px.size(1), T = py.size(2);
-  TORCH_CHECK(px.size(2) == T || px.size(2) == T + 1);
-  TORCH_CHECK(py.size(0) == B && py.size(1) == S + 1 && py.size(2) == T);
-  TORCH_CHECK(p.size(0) == B && p.size(1) == S + 1 && p.size(2) == T + 1);
-
-  auto boundary = opt_boundary.value_or(
-      torch::tensor({0, 0, S, T},
-                    torch::dtype(torch::kInt64).device(px.device()))
-          .reshape({1, 4})
-          .expand({B, 4}));
-  TORCH_CHECK(boundary.size(0) == B && boundary.size(1) == 4);
-  TORCH_CHECK(boundary.device().is_cuda() && boundary.dtype() == torch::kInt64);
-
-  torch::Tensor ans = torch::empty({B}, opts);
-
-  // num_threads and num_blocks and BLOCK_SIZE can be tuned.
-  // (however, num_threads may not be less than 128).
-  const int num_threads = 128, num_blocks = 256, BLOCK_SIZE = 32;
-
-  // The blocks cover the 'p' matrix, which is of size (B, S+1, T+1),
-  // so dividing by BLOCK_SIZE rounding up we get e.g.
-  // (S+1 + BLOCK_SIZE-1) / BLOCK_SIZE == S / BLOCK_SIZE + 1
-  const int num_s_blocks = S / BLOCK_SIZE + 1,
-            num_t_blocks = T / BLOCK_SIZE + 1,
-            num_iters = num_s_blocks + num_t_blocks - 1;
-
-  AT_DISPATCH_FLOATING_TYPES(
-      px.scalar_type(), "mutual_information_cuda_stub", ([&] {
-        for (int iter = 0; iter < num_iters; ++iter) {
-          mutual_information_kernel<scalar_t, BLOCK_SIZE>
-              <<<num_blocks, num_threads>>>(
-                  px.packed_accessor32<scalar_t, 3>(),
-                  py.packed_accessor32<scalar_t, 3>(),
-                  p.packed_accessor32<scalar_t, 3>(),
-                  boundary.packed_accessor32<int64_t, 2>(),
-                  ans.packed_accessor32<scalar_t, 1>(), iter);
-        }
-      }));
-  return ans;
+// Fixed entry point names for cuModuleGetFunction. Keep the tile size in
+// sync with the diagonal iteration count in cuda_driver.cc.
+extern "C" __global__ void forward_f32(Recursion args, int iter) {
+  mutual_information_kernel<float, 32>(args, iter);
 }
-
-// backward of mutual_information; returns (grad_px, grad_py)
-// If overwrite_ans_grad == true, will overwrite ans_grad with a value which
-// should be identical to the original ans_grad if the computation worked
-// as it should.
-std::vector<torch::Tensor>
-MutualInformationBackwardCuda(torch::Tensor px, torch::Tensor py,
-                              torch::optional<torch::Tensor> opt_boundary,
-                              torch::Tensor p, torch::Tensor ans_grad,
-                              bool overwrite_ans_grad) {
-  TORCH_CHECK(px.dim() == 3, "px must be 3-dimensional");
-  TORCH_CHECK(py.dim() == 3, "py must be 3-dimensional.");
-  TORCH_CHECK(p.dim() == 3, "p must be 3-dimensional.");
-  TORCH_CHECK(ans_grad.dim() == 1, "ans_grad must be 1-dimensional.");
-
-  TORCH_CHECK(px.device().is_cuda() && py.device().is_cuda() &&
-              p.device().is_cuda() && ans_grad.device().is_cuda() &&
-              "inputs must be CUDA tensors");
-
-  auto scalar_t = px.scalar_type();
-  auto opts = torch::TensorOptions().dtype(scalar_t).device(px.device());
-
-  const int B = px.size(0), S = px.size(1), T = py.size(2);
-
-  TORCH_CHECK(px.size(2) == T ||
-              px.size(2) == T + 1); // modified case ||  not-modified case
-  const bool modified = (px.size(2) == T);
-  TORCH_CHECK(py.size(0) == B && py.size(1) == S + 1);
-  TORCH_CHECK(p.size(0) == B && p.size(1) == S + 1 && p.size(2) == T + 1);
-
-  auto boundary = opt_boundary.value_or(
-      torch::tensor({0, 0, S, T},
-                    torch::dtype(torch::kInt64).device(px.device()))
-          .reshape({1, 4})
-          .expand({B, 4}));
-  TORCH_CHECK(boundary.size(0) == B && boundary.size(1) == 4);
-  TORCH_CHECK(boundary.device().is_cuda() && boundary.dtype() == torch::kInt64);
-  TORCH_CHECK(ans_grad.size(0) == B);
-
-  bool has_boundary = opt_boundary.has_value();
-
-  int T1 = T + (modified ? 0 : 1);
-  torch::Tensor p_grad = torch::empty({B, S + 1, T + 1}, opts),
-                px_grad = (has_boundary ? torch::zeros({B, S, T1}, opts)
-                                        : torch::empty({B, S, T1}, opts)),
-                py_grad = (has_boundary ? torch::zeros({B, S + 1, T}, opts)
-                                        : torch::empty({B, S + 1, T}, opts));
-
-  // num_threads and num_blocks and BLOCK_SIZE can be tuned.
-  // (however, num_threads may not be less than 128).
-  const int num_threads = 128, num_blocks = 256, BLOCK_SIZE = 32;
-
-  // The blocks cover the 'p' matrix, which is of size (B, S+1, T+1),
-  // so dividing by BLOCK_SIZE rounding up we get e.g.
-  // (S+1 + BLOCK_SIZE-1) / BLOCK_SIZE == S / BLOCK_SIZE + 1
-  const int num_s_blocks = S / BLOCK_SIZE + 1,
-            num_t_blocks = T / BLOCK_SIZE + 1,
-            num_iters = num_s_blocks + num_t_blocks - 1;
-
-  AT_DISPATCH_FLOATING_TYPES(
-      px.scalar_type(), "mutual_information_backward_stub", ([&] {
-        for (int iter = num_iters - 1; iter >= 0; --iter) {
-          mutual_information_backward_kernel<scalar_t, BLOCK_SIZE>
-              <<<num_blocks, num_threads>>>(
-                  px.packed_accessor32<scalar_t, 3>(),
-                  py.packed_accessor32<scalar_t, 3>(),
-                  p.packed_accessor32<scalar_t, 3>(),
-                  ans_grad.packed_accessor32<scalar_t, 1>(),
-                  p_grad.packed_accessor32<scalar_t, 3>(),
-                  px_grad.packed_accessor32<scalar_t, 3>(),
-                  py_grad.packed_accessor32<scalar_t, 3>(),
-                  boundary.packed_accessor32<int64_t, 2>(), iter,
-                  overwrite_ans_grad);
-        }
-      }));
-  return std::vector<torch::Tensor>({px_grad, py_grad});
+extern "C" __global__ void forward_f64(Recursion args, int iter) {
+  mutual_information_kernel<double, 32>(args, iter);
 }
-} // namespace fast_rnnt
+extern "C" __global__ void backward_f32(Recursion args, int iter) {
+  mutual_information_backward_kernel<float, 32>(args, iter);
+}
+extern "C" __global__ void backward_f64(Recursion args, int iter) {
+  mutual_information_backward_kernel<double, 32>(args, iter);
+}
+}  // namespace fast_rnnt

@@ -13,3 +13,10 @@ from .rnnt_loss import rnnt_loss
 from .rnnt_loss import rnnt_loss_pruned
 from .rnnt_loss import rnnt_loss_simple
 from .rnnt_loss import rnnt_loss_smoothed
+
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("fast_rnnt")
+except PackageNotFoundError:
+    __version__ = "unknown"  # Running directly from the source tree.

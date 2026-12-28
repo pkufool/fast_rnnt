@@ -1,134 +1,104 @@
-# Copyright      2023  Xiaomi Corp.  (Wei Kang)
-
-# See ../../LICENSE for clarification regarding multiple authors
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-name: run-tests-cuda
+name: CUDA wheel compatibility
 
 on:
   push:
-    branches:
-      - master
-    paths:
-      - '.github/workflows/run_tests_cuda.yml'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'fast_rnnt/csrc/**'
-      - 'fast_rnnt/python/**'
+    branches: [master, 'test-portable-*']
   pull_request:
-    branches:
-      - master
-    paths:
-      - '.github/workflows/run_tests_cuda.yml'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'fast_rnnt/csrc/**'
-      - 'fast_rnnt/python/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: run-tests-${{ github.ref }}
+  group: cuda-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  run-tests:
-    runs-on: ${{ matrix.os }}
+  wheel:
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        cuda: ["11.6"]
-        torch: ["1.12.1"]
-        python-version: ["3.9"]
-        build_type: ["Release", "Debug"]
-
+        toolkit: ['11.8', '12.6', '13.2']
     steps:
-      # refer to https://github.com/actions/checkout
-      - uses: actions/checkout@v2
-
-      - name: Install CUDA Toolkit ${{ matrix.cuda }}
-        env:
-          cuda: ${{ matrix.cuda }}
-        run: |
-          source ./.github/scripts/install_cuda.sh
-          echo "CUDA_HOME=${CUDA_HOME}" >> $GITHUB_ENV
-          echo "${CUDA_HOME}/bin" >> $GITHUB_PATH
-          echo "LD_LIBRARY_PATH=${CUDA_HOME}/lib:${CUDA_HOME}/lib64:${LD_LIBRARY_PATH}" >> $GITHUB_ENV
-        shell: bash
-
-      - name: Display NVCC version
-        run: |
-          which nvcc
-          nvcc --version
-
-      - name: Display GCC version
-        run: |
-          gcc --version
-
-      - name: Setup Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Display Python version
-        run: python -c "import sys; print(sys.version)"
-
-      - name: Install PyTorch ${{ matrix.torch }}
+          python-version: '3.12'
+      - name: Install the device compiler and headers
         env:
-          cuda: ${{ matrix.cuda }}
-          torch: ${{ matrix.torch }}
-        shell: bash
+          CUDA: ${{ matrix.toolkit }}
         run: |
-          python3 -m pip install -qq --upgrade pip
-
-          ./.github/scripts/install_torch.sh
-          python3 -c "import torch; print('torch version:', torch.__version__)"
-
-      - name: Install git lfs
-        run: |
-          sudo apt-get install -y git-lfs
-
-      - name: Download cudnn 8.0
+          base=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64
+          curl -fsSL "$base/cuda-keyring_1.1-1_all.deb" -o "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "cuda-nvcc-${CUDA/./-}" "cuda-cudart-dev-${CUDA/./-}"
+          echo "/usr/local/cuda-$CUDA/bin" >> "$GITHUB_PATH"
+          echo "CUDA_HOME=/usr/local/cuda-$CUDA" >> "$GITHUB_ENV"
+      - name: Build and audit without PyTorch or a GPU
         env:
-          cuda: ${{ matrix.cuda }}
+          FT_CMAKE_ARGS: -DFT_WITH_CUDA=ON
         run: |
-          ./.github/scripts/install_cudnn.sh
+          nvcc --version
+          python -m pip install build abi3audit
+          python -m build --wheel
+          abi3audit --strict --verbose dist/*-cp39-abi3-*.whl
+          python -m pip install --no-deps dist/*.whl
+          python -c 'import _fast_rnnt_native as n; assert n.with_cuda()'
+          lib=$(python -c 'import _fast_rnnt_native as n; print(n.__file__)')
+          readelf -d "$lib" | tee deps.txt
+          if grep -E 'NEEDED.*(libtorch|libc10|libcuda|libpython)' deps.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cuda-${{ matrix.toolkit }}
+          path: dist/*.whl
+          retention-days: 3
 
-      - name: Configure CMake
-        shell: bash
+  runtime:
+    needs: wheel
+    # Ordinary hosted runners verify CPU execution of a GPU wheel with each
+    # CUDA distribution. Opt in to GPU execution only for trusted pushes.
+    runs-on: ${{ github.event_name != 'pull_request' && vars.FAST_RNNT_GPU_RUNNER || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - torch: '2.4.1'
+            index: cu118
+            cuda: '11.8'
+          - torch: '2.7.1'
+            index: cu126
+            cuda: '12.6'
+          - torch: '2.16.0'
+            index: cu132
+            cuda: '13.2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cuda-11.8
+          path: dist
+      - name: Exercise the same wheel with each CUDA-enabled PyTorch
         env:
-          torch: ${{ matrix.torch }}
+          REQUIRE_GPU: ${{ github.event_name != 'pull_request' && vars.FAST_RNNT_GPU_RUNNER != '' }}
+          CUDA: ${{ matrix.cuda }}
         run: |
-          mkdir build
-          cd build
-          cmake -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ..
-
-      - name: ${{ matrix.build_type }} Build
-        shell: bash
-        run: |
-          echo "number of cores: $(nproc)"
-          cd build
-          # we cannot use -j here because of limited RAM
-          # of the VM provided by GitHub actions
-          make VERBOSE=1 -j2
-
-      - name: Display Build Information
-        shell: bash
-        run: |
-          export PYTHONPATH=$PWD/fast_rnnt/python:$PWD/build/lib:$PYTHONPATH
-
-      - name: Run Tests
-        shell: bash
-        run: |
-          cd build
-          ctest --output-on-failure
+          python -m venv "$RUNNER_TEMP/venv-$CUDA"
+          source "$RUNNER_TEMP/venv-$CUDA/bin/activate"
+          python -m pip install --no-cache-dir 'numpy<2'
+          python -m pip install --no-cache-dir torch==${{ matrix.torch }} --index-url https://download.pytorch.org/whl/${{ matrix.index }}
+          python -m pip install --no-deps dist/*.whl
+          python - <<'PY'
+          import os
+          import fast_rnnt
+          import torch
+          print(torch.__version__, torch.version.cuda, torch.cuda.is_available())
+          assert fast_rnnt.with_cuda() and torch.version.cuda == os.environ["CUDA"]
+          if os.environ["REQUIRE_GPU"] == "true":
+              assert torch.cuda.is_available(), "GPU runner has no NVIDIA device"
+          PY
+          python -m unittest discover -s fast_rnnt/python/tests -p '*_test.py' -v

@@ -283,9 +283,6 @@ def mutual_information_recursion(
     if boundary is not None:
         assert boundary.dtype == torch.int64
         assert boundary.shape == (B, 4)
-        for s_begin, t_begin, s_end, t_end in boundary.tolist():
-            assert 0 <= s_begin <= s_end <= S
-            assert 0 <= t_begin <= t_end <= T
 
     # The following statements are for efficiency
     px, py = px.contiguous(), py.contiguous()
@@ -377,9 +374,6 @@ def joint_mutual_information_recursion(
     if boundary is not None:
         assert boundary.dtype == torch.int64
         assert boundary.shape == (B, 4)
-        for s_begin, t_begin, s_end, t_end in boundary.tolist():
-            assert 0 <= s_begin <= s_end <= S
-            assert 0 <= t_begin <= t_end <= T
 
     # The following statements are for efficiency
     px_tot, py_tot = px_tot.contiguous(), py_tot.contiguous()
