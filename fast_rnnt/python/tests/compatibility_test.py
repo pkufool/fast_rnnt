@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent numerical references for installed CPU and CUDA wheels."""
 
+import sys
 import unittest
 
 import torch
@@ -175,4 +176,10 @@ class TestCompatibility(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if "--require-cuda" in sys.argv:
+        sys.argv.remove("--require-cuda")
+        if not fast_rnnt.with_cuda() or not torch.cuda.is_available():
+            sys.exit("This check requires a CUDA wheel and an NVIDIA GPU.")
+        print("fast_rnnt", fast_rnnt.__version__, "PyTorch", torch.__version__)
+        print("CUDA", torch.version.cuda, "GPU", torch.cuda.get_device_name())
     unittest.main()

@@ -1,0 +1,121 @@
+name: Portable Linux wheel
+
+on:
+  push:
+    tags: ['portable-v*rc*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the CUDA 11.8 device compiler
+        run: |
+          base=https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64
+          curl --retry 3 -fsSL "$base/cuda-rhel8.repo" -o /etc/yum.repos.d/cuda.repo
+          dnf -y install gcc-c++ cuda-nvcc-11-8 cuda-cudart-devel-11-8
+      - name: Build and audit the CPU and CUDA wheel
+        shell: bash
+        env:
+          FT_CMAKE_ARGS: -DFT_WITH_CUDA=ON
+          CUDA_HOME: /usr/local/cuda-11.8
+          CC: /usr/bin/gcc
+          CXX: /usr/bin/g++
+          NVCC_PREPEND_FLAGS: -ccbin=/usr/bin/g++
+        run: |
+          export PATH="/opt/python/cp311-cp311/bin:$CUDA_HOME/bin:$PATH"
+          python -m pip install build abi3audit
+          python -m build --wheel
+          auditwheel repair --plat manylinux_2_28_x86_64 -w wheelhouse dist/*.whl
+          abi3audit --strict --verbose wheelhouse/*.whl
+          python -m pip install --no-deps wheelhouse/*.whl
+          python -c 'import _fast_rnnt_native as n; assert n.with_cuda()'
+          lib=$(python -c 'import _fast_rnnt_native as n; print(n.__file__)')
+          readelf -d "$lib" | tee deps.txt
+          if grep -E 'NEEDED.*(libtorch|libc10|libcuda|libpython)' deps.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: portable-linux
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v7
+        with:
+          name: portable-linux
+          path: dist
+      - name: Check the release wheel on a CPU-only machine
+        run: |
+          python -m pip install 'numpy<2' twine
+          python -m twine check --strict dist/*.whl
+          python -m pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-index --no-deps dist/*.whl
+          python - <<'PY'
+          import os, fast_rnnt
+          assert fast_rnnt.with_cuda()
+          assert os.environ["GITHUB_REF_NAME"] == "portable-v" + fast_rnnt.__version__
+          PY
+          python -m unittest discover -s fast_rnnt/python/tests -p '*_test.py' -v
+          cp fast_rnnt/python/tests/compatibility_test.py dist/
+          cd dist
+          sha256sum *.whl compatibility_test.py > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: verified-linux
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: test
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: verified-linux
+          path: dist
+      - name: Publish the verified GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          cat > notes.md <<'NOTES'
+          Linux x86-64 CPU and NVIDIA CUDA wheel for GIL-enabled CPython 3.9+.
+          Includes kernels compiled with CUDA 11.8. Requires a compatible PyTorch
+          installation. To run CUDA operations you also need CUDA-enabled PyTorch
+          and a supported NVIDIA GPU and driver. No local CUDA toolkit is needed.
+
+          The wheel passed the CPU suite and ABI checks. GPU execution is pending
+          hardware verification. Download the wheel, compatibility_test.py and
+          SHA256SUMS to the same directory, then run these commands in a test
+          environment with PyTorch already installed.
+
+          ```sh
+          sha256sum -c SHA256SUMS
+          python -m pip install --no-index --no-deps ./fast_rnnt-*.whl
+          python compatibility_test.py --require-cuda -v
+          ```
+
+          The script checks losses and gradients against an independent PyTorch
+          calculation, plus multi-tile CUDA execution on a non-default stream.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --prerelease --title "fast_rnnt ${GITHUB_REF_NAME#portable-v} for Linux x86-64" \
+            --notes-file notes.md *.whl compatibility_test.py SHA256SUMS
