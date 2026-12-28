@@ -1,0 +1,81 @@
+name: Publish a verified Linux prerelease to PyPI
+
+on:
+  push:
+    tags: ['pypi-v*rc*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Download the exact GitHub prerelease and verify its checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#pypi-v}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+$ ]]
+          gh release download "portable-v$version" -D published
+          cd published
+          sha256sum -c SHA256SUMS
+          wheels=( *.whl )
+          [[ ${#wheels[@]} == 1 && "${wheels[0]}" == fast_rnnt-"$version"-cp39-abi3-manylinux*x86_64.whl ]]
+      - name: Install and test the downloaded wheel with CUDA-enabled PyTorch
+        run: |
+          python -m pip install --no-cache-dir 'numpy<2'
+          python -m pip install --no-cache-dir torch==2.4.1 --index-url https://download.pytorch.org/whl/cu118
+          python -m pip install --no-index --no-deps published/*.whl
+          python - <<'PY'
+          import os, fast_rnnt
+          assert fast_rnnt.with_cuda()
+          assert os.environ["GITHUB_REF_NAME"] == "pypi-v" + fast_rnnt.__version__
+          PY
+          python published/compatibility_test.py -v
+      # The original binary was built from 83e4637 for this migration.
+      - uses: actions/download-artifact@v7
+        if: github.ref_name == 'pypi-v1.4.0rc2'
+        with:
+          name: original-cu118
+          path: reference
+          run-id: '52251154403'
+          github-token: ${{ github.token }}
+      - name: Require exact agreement with the original CPU implementation
+        if: github.ref_name == 'pypi-v1.4.0rc2'
+        run: |
+          script=.github/scripts/compare_reference.py
+          PYTHONPATH="$PWD/reference" python "$script" --device cpu --record expected.npz
+          python "$script" --device cpu expected.npz 2>err || {
+            echo "::error::Comparison failed $(tail -14 err | tr '\n' ' ')"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: verified-pypi-wheel
+          path: published/*.whl
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-22.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: verified-pypi-wheel
+          path: dist
+      - name: Upload only the verified wheel
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_TOKEN }}
