@@ -87,6 +87,15 @@ runners test CPU execution even with CUDA-enabled PyTorch. To require GPU
 execution, configure the repository variable `FAST_RNNT_GPU_RUNNER` with a
 trusted Linux x86-64 GPU runner label. Pull requests always use hosted runners.
 
+The CUDA 11.8 job also builds the original extension from commit `83e4637`
+in a separate environment. With a GPU runner, it runs both implementations
+on the same GPU under PyTorch 2.4.1 and reports the number of exact matches
+and maximum absolute differences for losses, occupancies and gradients.
+It checks regular, modified and constrained RNN-T with float32 and float64.
+Without a GPU runner, the CUDA comparison is marked skipped and the CPU
+comparison still runs. The other PyTorch versions use the independent
+PyTorch reference in the test suite.
+
 ### Where to get help if I have problems with the installation ?
 
 Please file an issue at <https://github.com/danpovey/fast_rnnt/issues>
