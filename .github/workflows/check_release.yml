@@ -1,0 +1,42 @@
+name: Verify published Linux wheel
+on:
+  push:
+    branches: [test-portable-native-wheel]
+    paths: ['.github/workflows/check_release.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v7
+        with:
+          name: original-cu118
+          path: reference
+          run-id: '52251154403'
+          github-token: ${{ github.token }}
+      - name: Exercise the published prerelease against the original binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download portable-v1.4.0rc1 -D published
+          (cd published && sha256sum -c SHA256SUMS)
+          python -m pip install --no-cache-dir 'numpy<2'
+          python -m pip install --no-cache-dir torch==2.4.1 --index-url https://download.pytorch.org/whl/cu118
+          python -m pip install --no-index --no-deps published/*.whl
+          script=.github/scripts/compare_reference.py
+          PYTHONPATH="$PWD/reference" python "$script" --device cpu --record expected.npz 2>err || {
+            echo "::error::Reference failed $(tail -5 err | tr '\n' ' ')"
+            exit 1
+          }
+          python "$script" --device cpu expected.npz 2>err || {
+            echo "::error::Comparison failed $(tail -14 err | tr '\n' ' ')"
+            exit 1
+          }
